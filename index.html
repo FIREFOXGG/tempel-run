@@ -596,6 +596,7 @@
       <div class="hud-pill">🪙 <span id="hud-coins" class="hud-val">0</span></div>
       <div class="hud-pill">מרחק <span id="hud-dist" class="hud-val">0m</span></div>
       <div class="hud-pill">שיא <span id="hud-best" class="hud-val">0</span></div>
+      <div class="hud-pill">נתיב <span id="hud-lane" class="hud-val" style="min-width:44px;text-align:center;">אמצע</span></div>
     </div>
     <div class="hud-group">
       <button id="btn-quest-preview" class="hud-btn" title="תצוגה מקדימה: Quest 3">🥽 תצוגת Quest</button>
@@ -673,7 +674,7 @@
         </div>
       </div>
       <div class="controls-hint">
-        <strong>ב-Quest 3:</strong> ג'ויסטיק שמאל או הטיית ראש לנתיבים • משיכה למעלה / A לקפיצה • למטה / B להחלקה • מעקב ידיים נתמך.<br />
+        <strong>ב-Quest 3:</strong> ג'ויסטיק (שמאל או ימין) — לחיצה או החזקה לכל 3 הנתיבים (שמאל, אמצע, ימין) • הטיית ראש • A/למעלה לקפיצה • B/למטה להחלקה.<br />
         <strong>במחשב / טלפון:</strong> חצים / WASD / רווח, או החלקה עם האצבע.
       </div>
     </div>
@@ -1068,8 +1069,8 @@
 
     function drawVrHud(scoreVal, coinsVal, distVal, pwText) {
       vrHudCtx.clearRect(0, 0, 512, 110);
-      vrHudCtx.fillStyle = 'rgba(14, 22, 16, 0.78)';
-      vrHudCtx.strokeStyle = 'rgba(255, 209, 102, 0.65)';
+      vrHudCtx.fillStyle = 'rgba(14, 22, 16, 0.82)';
+      vrHudCtx.strokeStyle = 'rgba(255, 209, 102, 0.7)';
       vrHudCtx.lineWidth = 4;
       roundRect(vrHudCtx, 8, 8, 496, 94, 24);
       vrHudCtx.fill();
@@ -1078,13 +1079,29 @@
       vrHudCtx.direction = 'rtl';
       vrHudCtx.textAlign = 'center';
       vrHudCtx.fillStyle = '#ffd166';
-      vrHudCtx.font = 'bold 34px sans-serif';
-      vrHudCtx.fillText(`ניקוד ${scoreVal}  •  מטבעות ${coinsVal}  •  ${distVal}m`, 256, 54);
+      vrHudCtx.font = 'bold 30px sans-serif';
+      vrHudCtx.fillText(`ניקוד ${scoreVal}  •  מטבעות ${coinsVal}  •  ${distVal}m`, 256, 46);
+
+      // 3-Lane visual indicator (left = -1, center = 0, right = +1)
+      const laneLabels = [
+        { idx: -1, text: 'שמאל', x: 118 },
+        { idx: 0, text: 'אמצע', x: 256 },
+        { idx: 1, text: 'ימין', x: 394 }
+      ];
+      for (const l of laneLabels) {
+        const active = targetLane === l.idx;
+        vrHudCtx.fillStyle = active ? 'rgba(46, 196, 182, 0.92)' : 'rgba(255, 255, 255, 0.14)';
+        roundRect(vrHudCtx, l.x - 56, 60, 112, 32, 10);
+        vrHudCtx.fill();
+        vrHudCtx.fillStyle = active ? '#0b1b19' : '#d5e0db';
+        vrHudCtx.font = active ? 'bold 20px sans-serif' : '18px sans-serif';
+        vrHudCtx.fillText(l.text, l.x, 82);
+      }
 
       if (pwText) {
         vrHudCtx.fillStyle = '#80ffea';
-        vrHudCtx.font = 'bold 24px sans-serif';
-        vrHudCtx.fillText(pwText, 256, 88);
+        vrHudCtx.font = 'bold 16px sans-serif';
+        vrHudCtx.fillText(pwText, 256, 101);
       }
       vrHudTex.needsUpdate = true;
     }
@@ -1169,9 +1186,14 @@
       playerRig.add(hand1);
     }
 
-    // Track state for VR thumbstick/head lean/hand gestures
-    let prevStickX = 0, prevStickY = 0;
-    let prevBtnA = false, prevBtnB = false;
+    // Track state per Quest 3 controller so left & right thumbsticks never collide
+    const xrCtrlState = {};
+    function getCtrlState(key) {
+      if (!xrCtrlState[key]) {
+        xrCtrlState[key] = { prevX: 0, prevY: 0, holdXDir: 0, holdXTimer: 0, prevA: false, prevB: false };
+      }
+      return xrCtrlState[key];
+    }
     let vrBaseHeadY = null;
     let vrBaseHeadX = null;
     let lastHeadLaneDir = 0;
@@ -1606,6 +1628,9 @@
       document.getElementById('hud-coins').textContent = coinsRun.toLocaleString('he-IL');
       document.getElementById('hud-dist').textContent = `${Math.floor(distance)}m`;
       document.getElementById('hud-best').textContent = Math.floor(Math.max(saveData.bestScore, score)).toLocaleString('he-IL');
+      const laneName = targetLane === -1 ? 'שמאל' : (targetLane === 1 ? 'ימין' : 'אמצע');
+      const laneEl = document.getElementById('hud-lane');
+      if (laneEl) laneEl.textContent = laneName;
 
       const pm = document.getElementById('pw-magnet');
       const ps = document.getElementById('pw-shield');
@@ -1637,15 +1662,19 @@
 
     function shiftLane(dir) {
       if (state !== 'playing') return;
-      // If approaching a turn junction and player presses the turn direction -> snap turn!
-      if (turnCueActive !== 0 && dir === turnCueActive) {
-        completeTurn(dir);
-        return;
+      // Only hijack lane shift for a manual turn when Auto-Turn is OFF and inside close turn zone
+      if (!saveData.autoTurn && turnCueActive !== 0 && dir === turnCueActive) {
+        const closeTurn = chunks.find(c => c.isTurnChunk && !c.resolved && c.zPos > -10 && c.zPos < 6);
+        if (closeTurn) {
+          completeTurn(dir);
+          return;
+        }
       }
       const next = Math.max(-1, Math.min(1, targetLane + dir));
       if (next !== targetLane) {
         targetLane = next;
         sfx.shift();
+        updateHudDom();
       }
     }
 
@@ -1784,39 +1813,71 @@
     // ========================
     // WebXR Poll (Thumbstick, Buttons, Head Lean)
     // ========================
-    function pollXRInput() {
+    function pollXRInput(dt) {
       const session = renderer.xr.getSession();
       if (!session) return;
 
+      let idx = 0;
       for (const src of session.inputSources) {
+        const key = (src.handedness && src.handedness !== 'none') ? src.handedness : `ctrl_${idx}`;
+        idx++;
+        const st = getCtrlState(key);
+
         if (src.gamepad) {
           const gp = src.gamepad;
-          const axX = gp.axes[2] !== undefined ? gp.axes[2] : (gp.axes[0] || 0);
-          const axY = gp.axes[3] !== undefined ? gp.axes[3] : (gp.axes[1] || 0);
+          const axX = (gp.axes.length >= 4) ? gp.axes[2] : (gp.axes[0] || 0);
+          const axY = (gp.axes.length >= 4) ? gp.axes[3] : (gp.axes[1] || 0);
 
-          if (Math.abs(axX) > 0.62 && Math.abs(prevStickX) <= 0.62) {
-            if (state === 'playing') shiftLane(axX > 0 ? 1 : -1);
+          // Crisp 3-lane thumbstick control: flick steps 1 lane, holding steps again smoothly
+          if (axX > 0.45) {
+            if (st.prevX <= 0.45) {
+              if (state === 'playing') shiftLane(1);
+              st.holdXDir = 1;
+              st.holdXTimer = 0;
+            } else if (st.holdXDir === 1) {
+              st.holdXTimer += dt;
+              if (st.holdXTimer >= 0.24) {
+                if (state === 'playing') shiftLane(1);
+                st.holdXTimer = 0;
+              }
+            }
+          } else if (axX < -0.45) {
+            if (st.prevX >= -0.45) {
+              if (state === 'playing') shiftLane(-1);
+              st.holdXDir = -1;
+              st.holdXTimer = 0;
+            } else if (st.holdXDir === -1) {
+              st.holdXTimer += dt;
+              if (st.holdXTimer >= 0.24) {
+                if (state === 'playing') shiftLane(-1);
+                st.holdXTimer = 0;
+              }
+            }
+          } else if (Math.abs(axX) < 0.25) {
+            st.holdXDir = 0;
+            st.holdXTimer = 0;
           }
-          if (axY < -0.62 && prevStickY >= -0.62) {
+
+          if (axY < -0.55 && st.prevY >= -0.55) {
             if (state === 'playing') triggerJump();
           }
-          if (axY > 0.62 && prevStickY <= 0.62) {
+          if (axY > 0.55 && st.prevY <= 0.55) {
             if (state === 'playing') triggerSlide();
           }
-          prevStickX = axX;
-          prevStickY = axY;
+          st.prevX = axX;
+          st.prevY = axY;
 
           const btnA = gp.buttons[4] ? gp.buttons[4].pressed : false;
           const btnB = gp.buttons[5] ? gp.buttons[5].pressed : false;
-          if (btnA && !prevBtnA) {
+          if (btnA && !st.prevA) {
             if (state === 'playing') triggerJump();
             else startGame();
           }
-          if (btnB && !prevBtnB) {
+          if (btnB && !st.prevB) {
             if (state === 'playing') triggerSlide();
           }
-          prevBtnA = btnA;
-          prevBtnB = btnB;
+          st.prevA = btnA;
+          st.prevB = btnB;
         }
       }
 
@@ -1864,7 +1925,7 @@
       const dt = Math.min((now - lastTime) / 1000, 0.05);
       lastTime = now;
 
-      if (isInVR) pollXRInput();
+      if (isInVR) pollXRInput(dt);
 
       if (state === 'playing') {
         // Gradually accelerate
